@@ -1,0 +1,259 @@
+<!--
+Arquivo: reservar-numeros.html
+Descrição: página única (HTML+JS) para permitir que pessoas escolham um "número da sorte" entre 2000 e 9999,
+verifiquem quais números estão disponíveis e vejam os números já escolhidos com o nome das pessoas.
+
+Esta versão possui 2 modos:
+  1) MODO LOCAL (padrão): guarda escolhas no navegador (localStorage). Útil para testes ou quando apenas
+     uma pessoa/PC estiver a gerir tudo — NÃO é partilhado entre diferentes utilizadores.
+  2) MODO PARTILHADO (opcional): liga-se a uma Google Sheet publicada (sem autenticação) para partilhar
+     dados entre todos. Instruções de como ativar o modo partilhado mais abaixo.
+
+Como usar (rápido):
+  - Salve este ficheiro como reservar-numeros.html no seu computador.
+  - Abra-o com o browser (duplo clique).
+  - Escolha um número (2000-9999), introduza o seu nome e clique "Reservar".
+  - Os números reservados aparecem na lista à direita.
+
+Para tornar partilhado (Google Sheet - SEM AUTENTICAÇÃO):
+  1) Crie uma Google Sheet e escreva na primeira linha: number | name | timestamp
+  2) Vá a Ficheiro -> Publicar na web -> publique a folha inteira como CSV.
+  3) Abra a folha e copie a chave do documento (parte entre /d/ e /edit in the URL).
+  4) Na secção JS deste ficheiro, encontre a variável `GOOGLE_SHEET_ID` e coloque essa chave.
+  5) Recarregue a página no browser. A página tentará carregar os dados da Sheet. Quando usar o modo partilhado,
+     as reservas são apenas lidas da Sheet (por limitações do método simples) — para gravar automaticamente
+     diretamente na Sheet seria necessária uma API (mais complexa). Entretanto, pode usar a Sheet para
+     visualizar e copiar manualmente as reservas.
+
+OBS: Esta versão evita sistemas complexos e oferece algo simples e pronto para usar. Se quiser que eu
+prepare uma versão que grava diretamente numa base de dados partilhada (Firebase, Airtable, Google Apps Script)
+posso fornecer instruções passo a passo e criar os ficheiros.
+-->
+
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Reservar Números da Sorte (2000–9999)</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:18px;background:#f7f8fb;color:#222}
+    h1{font-size:20px;margin:0 0 8px}
+    .wrap{display:grid;grid-template-columns:1fr 360px;gap:16px}
+    .card{background:white;padding:12px;border-radius:10px;box-shadow:0 6px 18px rgba(20,30,50,0.06)}
+    label{display:block;margin:8px 0 4px;font-size:13px}
+    input[type=text], input[type=number]{width:100%;padding:8px;border-radius:6px;border:1px solid #ddd}
+    button{margin-top:8px;padding:8px 12px;border-radius:8px;border:0;background:#2563eb;color:white;cursor:pointer}
+    button.secondary{background:#6b7280}
+    .grid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+    .cell{padding:6px;border-radius:6px;text-align:center;font-weight:600;cursor:pointer}
+    .available{background:#ecfeff;border:1px dashed #06b6d4}
+    .taken{background:#fff1f2;border:1px solid #fb7185;color:#7f1d1d}
+    .mine{outline:3px solid #a78bfa}
+    .legend{display:flex;gap:8px;margin-top:8px;align-items:center}
+    .legend div{display:flex;gap:6px;align-items:center}
+    .dot{width:16px;height:16px;border-radius:4px}
+    .small{font-size:12px;color:#444}
+    .list{max-height:500px;overflow:auto}
+    .item{padding:6px;border-bottom:1px solid #f1f1f1}
+    .footer{font-size:12px;color:#666;margin-top:8px}
+  </style>
+</head>
+<body>
+  <h1>Reservar Números da Sorte (2000–9999)</h1>
+  <p class="small">Escolha um número entre <strong>2000</strong> e <strong>9999</strong>. Veja quais estão disponíveis e quem já reservou.</p>
+
+  <div class="wrap">
+    <div class="card">
+      <div style="display:flex;gap:12px;align-items:center;justify-content:space-between">
+        <div>
+          <label for="num">Número (2000–9999)</label>
+          <input id="num" type="number" min="2000" max="9999" value="2000" />
+          <label for="name">O seu nome</label>
+          <input id="name" type="text" placeholder="Ex.: Maria Silva" />
+          <button id="reserveBtn">Reservar</button>
+          <button id="clearBtn" class="secondary">Limpar minha reserva local</button>
+        </div>
+        <div style="width:120px;text-align:right">
+          <div class="small">Modo:</div>
+          <div style="margin-top:6px">
+            <select id="modeSelect">
+              <option value="local">Local (pronto a usar)</option>
+              <option value="shared">Partilhado (Google Sheet - manual)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="legend">
+        <div><div class="dot" style="background:#ecfeff;border:1px dashed #06b6d4"></div><div class="small">Disponível</div></div>
+        <div><div class="dot" style="background:#fff1f2;border:1px solid #fb7185"></div><div class="small">Reservado</div></div>
+      </div>
+
+      <p class="small" style="margin-top:8px">Clique num número para seleccioná‑lo ou use o campo acima. Números guardados localmente são só visíveis neste computador. No modo partilhado, a página apenas lê dados de uma folha pública (veja instruções no topo do ficheiro).</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Números Reservados</h3>
+      <div id="list" class="list"></div>
+      <div class="footer">Total números reservados: <span id="count">0</span></div>
+    </div>
+
+    <div class="card" style="grid-column:1 / span 2">
+      <h3 style="margin:0 0 8px">Mapa rápido (2000–2029 mostrado; navegue com o filtro)</h3>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <label style="margin:0">Início</label>
+        <input id="start" type="number" value="2000" min="2000" max="9999" />
+        <label style="margin:0">Mostrar</label>
+        <select id="countShow"><option>30</option><option>60</option><option>120</option></select>
+        <button id="goBtn" class="secondary">Ir</button>
+      </div>
+
+      <div id="grid" class="grid"></div>
+    </div>
+  </div>
+
+<script>
+// Config --- se quiser usar uma Google Sheet publicada (opcional), coloque aqui o ID da sheet.
+// Como encontrar o ID da sheet: na URL da folha, algo como "https://docs.google.com/spreadsheets/d/<AQUI_O_ID>/edit"
+const GOOGLE_SHEET_ID = ""; // deixe em branco para usar apenas o modo local
+
+// ----- fim config -----
+
+// Helper: gera todos os números 2000..9999
+function rangeNums(start, count){ const arr=[]; for(let i=0;i<count;i++) arr.push(start+i); return arr; }
+
+const storageKey = 'reservas_numeros_v1';
+let reservations = {}; // {"2001": {name:"Maria", ts:...}, ...}
+
+// Carregar do localStorage
+function loadLocal(){ try{ const j=localStorage.getItem(storageKey); reservations = j? JSON.parse(j): {}; }catch(e){ reservations={}; } }
+function saveLocal(){ localStorage.setItem(storageKey, JSON.stringify(reservations)); }
+
+// Carregar da Google Sheet (simples: lê CSV publicado)
+async function loadFromGoogleSheet(sheetId){
+  try{
+    const url = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
+    const resp = await fetch(url);
+    if(!resp.ok) throw new Error('Impossível aceder à Sheet');
+    const text = await resp.text();
+    // esperar formato: number,name,timestamp
+    const lines = text.split('\n').map(l=>l.trim()).filter(l=>l);
+    const header = lines.shift();
+    const map = {};
+    for(const line of lines){
+      // CSV simples sem vírgulas no nome
+      const parts = line.split(',');
+      const num = parts[0]?.trim();
+      const name = parts[1]?.trim() || '';
+      const ts = parts[2]?.trim() || '';
+      if(num && !isNaN(Number(num))) map[num] = {name, ts};
+    }
+    reservations = map;
+    return true;
+  }catch(e){ console.warn(e); return false; }
+}
+
+function renderList(){
+  const list = document.getElementById('list'); list.innerHTML='';
+  const keys = Object.keys(reservations).map(n=>Number(n)).sort((a,b)=>a-b);
+  for(const k of keys){
+    const it = document.createElement('div'); it.className='item';
+    const r = reservations[k];
+    it.innerHTML = `<strong>${k}</strong> — ${escapeHtml(r.name||'—')} <span style="float:right;font-size:12px;color:#666">${r.ts||''}</span>`;
+    list.appendChild(it);
+  }
+  document.getElementById('count').textContent = keys.length;
+}
+
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function renderGrid(start, count){
+  const grid = document.getElementById('grid'); grid.innerHTML='';
+  const nums = rangeNums(start, count);
+  for(const n of nums){
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    const key = String(n);
+    if(reservations[key]){
+      cell.classList.add('taken');
+      cell.title = `Reservado por: ${reservations[key].name}`;
+      cell.textContent = n;
+    } else {
+      cell.classList.add('available');
+      cell.textContent = n;
+    }
+    cell.addEventListener('click',()=>{
+      document.getElementById('num').value = n;
+    });
+    grid.appendChild(cell);
+  }
+}
+
+async function init(){
+  loadLocal();
+  const mode = document.getElementById('modeSelect').value;
+  if(mode==='shared' && GOOGLE_SHEET_ID){
+    const ok = await loadFromGoogleSheet(GOOGLE_SHEET_ID);
+    if(!ok) alert('Erro ao carregar a Google Sheet. Verifique o ID e se a folha está publicada.');
+  }
+  renderList();
+  renderGrid(Number(document.getElementById('start').value), Number(document.getElementById('countShow').value));
+}
+
+// Reservar (local only) — adiciona ao localStorage
+function reserveLocal(){
+  const num = Number(document.getElementById('num').value);
+  const name = document.getElementById('name').value.trim();
+  if(isNaN(num) || num<2000 || num>9999){ alert('Escolha um número válido entre 2000 e 9999.'); return; }
+  if(!name){ alert('Por favor escreva o seu nome.'); return; }
+  if(reservations[String(num)]){ alert('Esse número já está reservado. Escolha outro.'); return; }
+  const ts = new Date().toLocaleString();
+  reservations[String(num)] = {name, ts};
+  saveLocal();
+  renderList();
+  renderGrid(Number(document.getElementById('start').value), Number(document.getElementById('countShow').value));
+  alert('Número reservado localmente com sucesso.');
+}
+
+// Event handlers
+document.getElementById('reserveBtn').addEventListener('click', ()=>{
+  const mode = document.getElementById('modeSelect').value;
+  if(mode==='local') reserveLocal();
+  else if(mode==='shared'){
+    if(!GOOGLE_SHEET_ID){ alert('Modo partilhado ativo mas GOOGLE_SHEET_ID está vazio. Veja as instruções no topo do ficheiro.'); return; }
+    alert('Modo partilhado apenas lê a folha pública. Para gravar automaticamente numa Google Sheet é necessário um script/serviço extra. Por enquanto, abra a Google Sheet e insira a reserva manualmente.');
+  }
+});
+
+document.getElementById('clearBtn').addEventListener('click', ()=>{
+  if(!confirm('Limpar todas as suas reservas locais neste navegador?')) return;
+  // remove todas as entradas cujo nome combine com o nome atual (simples)
+  const name = document.getElementById('name').value.trim();
+  if(!name){ if(!confirm('Sem nome preenchido — pretende apagar todas as reservas locais?')) return; }
+  for(const k of Object.keys(reservations)){
+    if(!name || reservations[k].name===name) delete reservations[k];
+  }
+  saveLocal(); renderList(); renderGrid(Number(document.getElementById('start').value), Number(document.getElementById('countShow').value));
+});
+
+document.getElementById('goBtn').addEventListener('click', ()=>{
+  const start = Number(document.getElementById('start').value);
+  const cnt = Number(document.getElementById('countShow').value);
+  if(isNaN(start) || start<2000 || start>9999) return alert('Inicio inválido');
+  renderGrid(start, Math.min(cnt, 10000-start));
+});
+
+document.getElementById('modeSelect').addEventListener('change', async ()=>{
+  if(document.getElementById('modeSelect').value==='shared' && GOOGLE_SHEET_ID){
+    await init();
+  } else {
+    loadLocal(); renderList(); renderGrid(Number(document.getElementById('start').value), Number(document.getElementById('countShow').value));
+  }
+});
+
+// inicia com 2000..2029
+init();
+</script>
+</body>
+</html>
